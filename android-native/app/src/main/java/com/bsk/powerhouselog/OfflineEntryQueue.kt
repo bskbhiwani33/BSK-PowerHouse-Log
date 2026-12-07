@@ -15,7 +15,7 @@ internal object OfflineEntryQueue {
 
     @Synchronized
     fun enqueue(context: Context, uid: String, action: String, payload: JSONObject) {
-        val queue = JSONArray(prefs(context).getString(key(uid), "[]"))
+        val queue = JSONArray((prefs(context).getString(key(uid), "[]") ?: "[]"))
         val item = JSONObject()
             .put("action", action)
             .put("payload", JSONObject(payload.toString()))
@@ -33,7 +33,7 @@ internal object OfflineEntryQueue {
 
     @Synchronized
     fun failedItems(context: Context, uid: String): List<JSONObject> =
-        read(prefs(context).getString(failedKey(uid), "[]"))
+        read((prefs(context).getString(failedKey(uid), "[]") ?: "[]"))
 
     @Synchronized
     fun removePending(context: Context, uid: String, clientEntryId: String) {
