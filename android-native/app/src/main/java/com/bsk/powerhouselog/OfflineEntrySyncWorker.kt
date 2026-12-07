@@ -26,7 +26,7 @@ internal class OfflineEntrySyncWorker(
         val rows = OfflineEntryQueue.pending(applicationContext, uid)
         if (rows.isEmpty()) return Result.success()
 
-        val token = try {
+        var token = try {
             user.getIdToken(false).await().token ?: return Result.retry()
         } catch (_: Exception) {
             return Result.retry()
@@ -40,12 +40,35 @@ internal class OfflineEntrySyncWorker(
                 continue
             }
             val clientId = payload.optString("clientEntryId")
+            val request = JSONObject(payload.toString()).put("action", action)
             try {
-                postJson(RECORDS_API, JSONObject(payload.toString()).put("action", action), token)
+                postJson(RECORDS_API, request, token)
                 OfflineEntryQueue.removePending(applicationContext, uid, clientId)
             } catch (e: ApiException) {
-                if (e.statusCode >= 500) return Result.retry()
-                OfflineEntryQueue.markFailed(applicationContext, uid, item, e.message ?: "Server rejected this entry.")
+                if (e.statusCode == 401) {
+                    token = try {
+                        user.getIdToken(true).await().token ?: return Result.retry()
+                    } catch (_: Exception) {
+                        return Result.retry()
+                    }
+                    try {
+                        postJson(RECORDS_API, request, token)
+                        OfflineEntryQueue.removePending(applicationContext, uid, clientId)
+                    } catch (retryError: ApiException) {
+                        if (retryError.statusCode == 401 || retryError.statusCode >= 500) return Result.retry()
+                        OfflineEntryQueue.markFailed(applicationContext, uid, item,
+                            retryError.message ?: "Server rejected this entry.")
+                    } catch (_: IOException) {
+                        return Result.retry()
+                    } catch (_: Exception) {
+                        return Result.retry()
+                    }
+                } else if (e.statusCode >= 500) {
+                    return Result.retry()
+                } else {
+                    OfflineEntryQueue.markFailed(applicationContext, uid, item,
+                        e.message ?: "Server rejected this entry.")
+                }
             } catch (_: IOException) {
                 return Result.retry()
             } catch (_: Exception) {
@@ -59,6 +82,7 @@ internal class OfflineEntrySyncWorker(
         private const val KEY_UID = "staff_uid"
 
         fun schedule(context: Context, uid: String) {
+            if (uid.isBlank()) return
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build()
