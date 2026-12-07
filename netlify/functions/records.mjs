@@ -379,6 +379,102 @@ async function createSimpleRecord(db, actor, body, collectionName) {
   });
 }
 
+
+async function getOperationalReport(db, actor, body) {
+  requireRole(actor, "admin");
+  const startDate = clean(body.startDate), endDate = clean(body.endDate);
+  if (!validDate(startDate) || !validDate(endDate) || startDate > endDate) {
+    throw Object.assign(new Error("Valid report start and end dates are required"), { status: 400 });
+  }
+  const span = (Date.parse(endDate + "T00:00:00Z") - Date.parse(startDate + "T00:00:00Z")) / 86400000;
+  if (span > 366) throw Object.assign(new Error("Report range maximum 12 months hai"), { status: 400 });
+  const houseFilter = clean(body.houseId);
+  if (houseFilter && !validDocId(houseFilter)) throw Object.assign(new Error("Invalid Power House filter"), { status: 400 });
+
+  const specs = [
+    ["breakdowns", "date"], ["shutdowns", "date"], ["trippings", "date"],
+    ["consumption_readings", "date"], ["supply_positions", "date"], ["daily_reports", "reportDate"]
+  ];
+  const snapshots = await Promise.all(specs.map(async ([name, dateField]) => {
+    const snap = await db.collection(name)
+      .where(dateField, ">=", startDate)
+      .where(dateField, "<=", endDate)
+      .limit(10000)
+      .get();
+    if (snap.size >= 10000) {
+      throw Object.assign(new Error("Report data bahut zyada hai. Chhoti date range select karein."), { status: 413 });
+    }
+    return [name, snap.docs.map(d => ({ id: d.id, ...d.data() }))
+      .filter(row => row.isArchived !== true && (!houseFilter || row.houseId === houseFilter))];
+  }));
+  const collections = Object.fromEntries(snapshots);
+  const houses = new Map();
+  const feeders = new Map();
+  const houseRow = row => {
+    const id = row.houseId || "unknown";
+    if (!houses.has(id)) houses.set(id, {
+      houseId: id, houseName: row.houseName || "Unknown Power House",
+      breakdownCount: 0, shutdownCount: 0, trippingCount: 0, trippingFeederCount: 0,
+      consumption: { apFeeder: 0, ruralDomestic: 0, urban: 0, industrial: 0, independent: 0, total: 0 },
+      dailyReportCount: 0, supplyPositions: 0,
+      supplyRunningCount: 0, supplyBreakdownCount: 0, supplyShutdownCount: 0
+    });
+    return houses.get(id);
+  };
+  const feederRow = row => {
+    const houseId = row.houseId || "unknown";
+    const feederId = row.feederId || "unknown";
+    const key = houseId + "::" + feederId;
+    if (!feeders.has(key)) feeders.set(key, {
+      houseId, houseName: row.houseName || "Unknown Power House",
+      feederId, feederName: row.feederName || "Unknown Feeder",
+      breakdownCount: 0, shutdownCount: 0, dailyReportCount: 0,
+      supplyRunningCount: 0, supplyBreakdownCount: 0, supplyShutdownCount: 0
+    });
+    return feeders.get(key);
+  };
+
+  for (const row of collections.breakdowns) {
+    houseRow(row).breakdownCount++;
+    feederRow(row).breakdownCount++;
+  }
+  for (const row of collections.shutdowns) {
+    houseRow(row).shutdownCount++;
+    feederRow(row).shutdownCount++;
+  }
+  for (const row of collections.trippings) {
+    const h = houseRow(row);
+    h.trippingCount += Number(row.trippingCount) || 0;
+    h.trippingFeederCount += Number(row.feederCount) || 0;
+  }
+  for (const row of collections.consumption_readings) {
+    const h = houseRow(row);
+    for (const key of Object.keys(h.consumption)) h.consumption[key] += Number(row[key]) || 0;
+  }
+  for (const row of collections.daily_reports) {
+    houseRow(row).dailyReportCount++;
+    feederRow(row).dailyReportCount++;
+  }
+  for (const row of collections.supply_positions) {
+    const h = houseRow(row);
+    h.supplyPositions++;
+    for (const item of Array.isArray(row.feeders) ? row.feeders : []) {
+      const f = feederRow({ ...row, feederId: item.feederId, feederName: item.feederName });
+      if (item.status === "Running") { h.supplyRunningCount++; f.supplyRunningCount++; }
+      else if (item.status === "Breakdown") { h.supplyBreakdownCount++; f.supplyBreakdownCount++; }
+      else if (item.status === "Shutdown") { h.supplyShutdownCount++; f.supplyShutdownCount++; }
+    }
+  }
+
+  return {
+    success: true, startDate, endDate,
+    houseSummaries: [...houses.values()].sort((a, b) => a.houseName.localeCompare(b.houseName)),
+    feederSummaries: [...feeders.values()].sort((a, b) =>
+      (a.houseName + a.feederName).localeCompare(b.houseName + b.feederName)),
+    recordCounts: Object.fromEntries(Object.entries(collections).map(([name, rows]) => [name, rows.length]))
+  };
+}
+
 export default async req => {
   if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
   try {
@@ -387,6 +483,7 @@ export default async req => {
     const actor = await actorFor(req, fb, db);
     const body = await req.json();
     switch (body.action) {
+      case "getOperationalReport": return json(await getOperationalReport(db, actor, body));
       case "createBreakdown": return json({ success: true, ...(await createOutage(db, actor, body, "Breakdown")) });
       case "createShutdown": return json({ success: true, ...(await createOutage(db, actor, body, "Shutdown")) });
       case "resolveBreakdown": return json({ success: true, ...(await resolveOutage(db, actor, body, "Breakdown")) });
