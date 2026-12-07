@@ -438,7 +438,7 @@ private fun AdminReportsPanel(
     var houseId by remember { mutableStateOf("") }
     var houseMenu by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf("") }
+    var reportError by remember { mutableStateOf("") }
     var report by remember { mutableStateOf<JSONObject?>(null) }
 
     Card(Modifier.fillMaxWidth()) {
@@ -462,7 +462,7 @@ private fun AdminReportsPanel(
             Button(onClick = {
                 scope.launch {
                     busy = true
-                    error = ""
+                    reportError = ""
                     report = null
                     try {
                         check(month.matches(Regex("\\d{4}-\\d{2}"))) { "Month YYYY-MM format mein bharein." }
@@ -480,13 +480,13 @@ private fun AdminReportsPanel(
                         if (houseId.isNotBlank()) request.put("houseId", houseId)
                         report = postJson(RECORDS_API, request, token)
                     } catch (e: Exception) {
-                        error = e.message ?: "Report load failed."
+                        reportError = e.message ?: "Report load failed."
                     } finally { busy = false }
                 }
             }, enabled = !busy && month.matches(Regex("\\d{4}-\\d{2}")), modifier = Modifier.fillMaxWidth()) {
                 if (busy) CircularProgressIndicator(Modifier.size(18.dp)) else Text("LOAD MONTHLY REPORT")
             }
-            if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+            if (reportError.isNotBlank()) Text(reportError, color = MaterialTheme.colorScheme.error)
             report?.let { result ->
                 Text("Period: " + result.optString("startDate") + " to " + result.optString("endDate"), fontWeight = FontWeight.SemiBold)
                 val counts = result.optJSONObject("recordCounts")
