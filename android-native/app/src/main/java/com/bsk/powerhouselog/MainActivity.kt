@@ -109,7 +109,7 @@ private fun BSKApp() {
                                 loading = true; error = ""
                                 try {
                                     profile = authenticate(userId, pin)
-                                    OfflineEntrySyncWorker.schedule(this@MainActivity, profile!!.userId)
+                                    OfflineEntrySyncWorker.schedule(this@MainActivity, FirebaseAuth.getInstance().currentUser?.uid ?: error("Please sign in again."))
                                     dashboard = loadDashboard(profile!!)
                                 } catch (e: Exception) {
                                     FirebaseAuth.getInstance().signOut()
@@ -139,7 +139,7 @@ private fun BSKApp() {
                         loading = true
                         dashboard = try {
                             val currentProfile = profile!!
-                            OfflineEntrySyncWorker.schedule(this@MainActivity, currentProfile.userId)
+                            OfflineEntrySyncWorker.schedule(this@MainActivity, queueUid)
                             loadDashboard(currentProfile)
                         } catch (e: Exception) { dashboard.copy(error = e.message ?: "Refresh failed") }
                         loading = false
@@ -150,6 +150,7 @@ private fun BSKApp() {
                         loading = true
                         try {
                             val currentProfile = profile ?: error("Please sign in again.")
+                            val queueUid = FirebaseAuth.getInstance().currentUser?.uid ?: error("Please sign in again.")
                             val isCreate = action in setOf("createBreakdown", "createShutdown", "createTripping",
                                 "createConsumption", "createSupplyPosition", "createDailyReport")
                             if (currentProfile.role != "staff" && isCreate) error("Only Staff can submit entries.")
@@ -161,8 +162,8 @@ private fun BSKApp() {
                                     ?: error("Please sign in again.")
                             } catch (e: FirebaseNetworkException) {
                                 if (!isCreate) throw e
-                                OfflineEntryQueue.enqueue(this@MainActivity, currentProfile.userId, action, payload)
-                                OfflineEntrySyncWorker.schedule(this@MainActivity, currentProfile.userId)
+                                OfflineEntryQueue.enqueue(this@MainActivity, queueUid, action, payload)
+                                OfflineEntrySyncWorker.schedule(this@MainActivity, queueUid)
                                 dashboard = dashboard.copy(error = "Connection unavailable. Entry saved on this phone and will sync automatically.")
                                 loading = false
                                 return@launch
@@ -172,13 +173,13 @@ private fun BSKApp() {
                                 dashboard = loadDashboard(currentProfile)
                             } catch (e: IOException) {
                                 if (!isCreate) throw e
-                                OfflineEntryQueue.enqueue(this@MainActivity, currentProfile.userId, action, payload)
-                                OfflineEntrySyncWorker.schedule(this@MainActivity, currentProfile.userId)
+                                OfflineEntryQueue.enqueue(this@MainActivity, queueUid, action, payload)
+                                OfflineEntrySyncWorker.schedule(this@MainActivity, queueUid)
                                 dashboard = dashboard.copy(error = "Internet unavailable. Entry saved securely on this phone and will sync when connection returns.")
                             } catch (e: ApiException) {
                                 if (!isCreate || e.statusCode < 500) throw e
-                                OfflineEntryQueue.enqueue(this@MainActivity, currentProfile.userId, action, payload)
-                                OfflineEntrySyncWorker.schedule(this@MainActivity, currentProfile.userId)
+                                OfflineEntryQueue.enqueue(this@MainActivity, queueUid, action, payload)
+                                OfflineEntrySyncWorker.schedule(this@MainActivity, queueUid)
                                 dashboard = dashboard.copy(error = "Server temporarily unavailable. Entry saved on this phone and will retry automatically.")
                             }
                         } catch (e: Exception) {
@@ -263,8 +264,9 @@ private fun NativeDashboard(
             }
             if (data.error.isNotBlank()) Text(data.error, color = MaterialTheme.colorScheme.error)
             if (profile.role == "staff") {
-                val pendingCount = OfflineEntryQueue.pendingCount(context, profile.userId)
-                val failedCount = OfflineEntryQueue.failedItems(context, profile.userId).size
+                val queueUid = FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
+                val pendingCount = if (queueUid.isNotBlank()) OfflineEntryQueue.pendingCount(context, queueUid) else 0
+                val failedCount = if (queueUid.isNotBlank()) OfflineEntryQueue.failedItems(context, queueUid).size else 0
                 if (pendingCount > 0) Text("Offline entries waiting to sync: $pendingCount", color = MaterialTheme.colorScheme.tertiary)
                 if (failedCount > 0) {
                     Text("Entries needing attention: $failedCount. Check the entry details and retry.", color = MaterialTheme.colorScheme.error)
