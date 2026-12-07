@@ -23,6 +23,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.FirebaseNetworkException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
@@ -155,8 +156,17 @@ private fun BSKApp() {
                             if (isCreate && payload.optString("clientEntryId").isBlank()) {
                                 payload.put("clientEntryId", UUID.randomUUID().toString())
                             }
-                            val token = FirebaseAuth.getInstance().currentUser?.getIdToken(false)?.await()?.token
-                                ?: error("Please sign in again.")
+                            val token = try {
+                                FirebaseAuth.getInstance().currentUser?.getIdToken(false)?.await()?.token
+                                    ?: error("Please sign in again.")
+                            } catch (e: FirebaseNetworkException) {
+                                if (!isCreate) throw e
+                                OfflineEntryQueue.enqueue(this@MainActivity, currentProfile.userId, action, payload)
+                                OfflineEntrySyncWorker.schedule(this@MainActivity, currentProfile.userId)
+                                dashboard = dashboard.copy(error = "Connection unavailable. Entry saved on this phone and will sync automatically.")
+                                loading = false
+                                return@launch
+                            }
                             try {
                                 postJson(RECORDS_API, JSONObject(payload.toString()).put("action", action), token)
                                 dashboard = loadDashboard(currentProfile)
