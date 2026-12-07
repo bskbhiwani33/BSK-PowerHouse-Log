@@ -26,7 +26,7 @@ internal object OfflineEntryQueue {
 
     @Synchronized
     fun pending(context: Context, uid: String): List<JSONObject> =
-        read(prefs(context).getString(key(uid), "[]"))
+        read(prefs(context).getString(key(uid), "[]") ?: "[]")
 
     @Synchronized
     fun pendingCount(context: Context, uid: String): Int = pending(context, uid).size
