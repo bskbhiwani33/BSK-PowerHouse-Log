@@ -541,6 +541,30 @@ private fun AdminCorrectionForm(
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("SAVE CORRECTION") }
+                Spacer(Modifier.height(4.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            onSave("archiveRecord", JSONObject().put("recordCollection", collection)
+                                .put("id", recordId).put("restore", false))
+                        },
+                        enabled = !loading && selected.optBoolean("isArchived").not(),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.weight(1f)
+                    ) { Text("DELETE / ARCHIVE") }
+                    OutlinedButton(
+                        onClick = {
+                            onSave("archiveRecord", JSONObject().put("recordCollection", collection)
+                                .put("id", recordId).put("restore", true))
+                        },
+                        enabled = !loading && selected.optBoolean("isArchived"),
+                        modifier = Modifier.weight(1f)
+                    ) { Text("RESTORE") }
+                }
+                if (selected.optBoolean("isArchived")) {
+                    Text("This entry is archived. Restore it to include it in active records again.",
+                        fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                }
             }
         }
     }
