@@ -218,6 +218,45 @@ async function updateRecord(db, actor, body) {
   return {id:ref.id,updated:true};
 }
 
+
+async function archiveRecord(db, actor, body) {
+  requireRole(actor, "admin");
+  const name = clean(body.recordCollection);
+  const allowed = ["breakdowns","shutdowns","daily_reports","trippings","consumption_readings","supply_positions"];
+  if (!allowed.includes(name) || !validDocId(body.id)) {
+    throw Object.assign(new Error("Invalid record details"), { status: 400 });
+  }
+  const ref = db.collection(name).doc(clean(body.id));
+  const history = db.collection("entry_history").doc();
+  const restore = body.restore === true;
+  return db.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw Object.assign(new Error("Record not found"), { status: 404 });
+    const before = snap.data();
+    if (restore && before.isArchived !== true) {
+      throw Object.assign(new Error("Yeh record archived nahi hai"), { status: 409 });
+    }
+    if (!restore && before.isArchived === true) {
+      throw Object.assign(new Error("Record pehle se archived hai"), { status: 409 });
+    }
+    if (!restore && (name === "breakdowns" || name === "shutdowns") && before.status === "ongoing") {
+      throw Object.assign(new Error("Ongoing Breakdown/Shutdown ko pehle Resolve karein, uske baad archive karein"), { status: 409 });
+    }
+    const update = restore
+      ? { isArchived: false, restoredAt: FieldValue.serverTimestamp(), restoredBy: actor.uid, restoredByUserId: actor.userId, updatedAt: FieldValue.serverTimestamp() }
+      : { isArchived: true, archivedAt: FieldValue.serverTimestamp(), archivedBy: actor.uid, archivedByUserId: actor.userId, updatedAt: FieldValue.serverTimestamp() };
+    const after = { ...before, isArchived: !restore, updatedAt: null };
+    tx.update(ref, update);
+    tx.set(history, {
+      recordCollection: name, recordId: ref.id, houseId: before.houseId || "",
+      action: restore ? "restored" : "archived", before, after,
+      actorUid: actor.uid, actorUserId: actor.userId, actorRole: actor.role,
+      createdAt: FieldValue.serverTimestamp()
+    });
+    return { id: ref.id, isArchived: !restore };
+  });
+}
+
 async function createDailyReport(db, actor, body) {
   requireRole(actor, "staff");
   if (!validDate(body.reportDate)) throw Object.assign(new Error("Report date zaroori hai"), { status: 400 });
@@ -353,6 +392,7 @@ export default async req => {
       case "resolveBreakdown": return json({ success: true, ...(await resolveOutage(db, actor, body, "Breakdown")) });
       case "resolveShutdown": return json({ success: true, ...(await resolveOutage(db, actor, body, "Shutdown")) });
       case "updateRecord": return json({ success: true, ...(await updateRecord(db, actor, body)) });
+      case "archiveRecord": return json({ success: true, ...(await archiveRecord(db, actor, body)) });
       case "createDailyReport": return json({ success: true, ...(await createDailyReport(db, actor, body)) });
       case "createTripping": return json({ success: true, ...(await createSimpleRecord(db, actor, body, "trippings")) });
       case "createConsumption": return json({ success: true, ...(await createSimpleRecord(db, actor, body, "consumption_readings")) });
