@@ -935,7 +935,9 @@ private suspend fun loadAllRecords(collection: String): List<JSONObject> {
         val response = postJson(RECORDS_API, JSONObject().put("action", "getRecords").put("cursors", cursors), token)
         jsonArray(response.optJSONArray(collection)).forEach { row ->
             val id = row.optString("id")
-            if (id.isNotBlank()) output[id] = row
+            // Archived entries remain in Admin correction/history, but are excluded
+            // from operational CSV exports unless explicitly restored.
+            if (id.isNotBlank() && !row.optBoolean("isArchived")) output[id] = row
         }
         val next = response.optJSONObject("nextCursors")?.optString(collection).orEmpty()
         cursor = next.takeIf { it.isNotBlank() && it != "null" }
