@@ -68,7 +68,7 @@ internal class OfflineEntrySyncWorker(
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(
                 "bsk-offline-sync-$uid",
-                ExistingWorkPolicy.KEEP,
+                ExistingWorkPolicy.APPEND_OR_REPLACE,
                 request
             )
         }
