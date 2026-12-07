@@ -511,22 +511,30 @@ private fun AdminReportsPanel(
                 if (feederRows.size > 150) Text("Showing first 150 feeder rows. CSV export includes all returned rows.", fontSize = 12.sp)
                 Button(onClick = {
                     val headers = listOf("Type", "Power House", "Feeder", "Breakdown Entries", "Shutdown Entries",
-                        "Daily Reports", "Closed Supply", "Breakdown Supply", "Shutdown Supply", "Tripping Count",
-                        "Tripping Feeder Count", "Consumption Total")
+                        "Daily Reports", "Supply Position Reports", "Closed Supply", "Breakdown Supply", "Shutdown Supply",
+                        "Tripping Count", "Tripping Feeder Count", "AP Feeder Consumption", "Rural Domestic Consumption",
+                        "Urban Consumption", "Industrial Consumption", "Independent Consumption", "Total Consumption")
                     val rows = mutableListOf<List<String>>()
                     houseRows.forEach { h ->
+                        val consumption = h.optJSONObject("consumption") ?: JSONObject()
                         rows.add(listOf("Power House", h.optString("houseName"), "", h.optInt("breakdownCount").toString(),
                             h.optInt("shutdownCount").toString(), h.optInt("dailyReportCount").toString(),
-                            h.optInt("supplyRunningCount").toString(), h.optInt("supplyBreakdownCount").toString(),
-                            h.optInt("supplyShutdownCount").toString(), h.optInt("trippingCount").toString(),
-                            h.optInt("trippingFeederCount").toString(),
-                            (h.optJSONObject("consumption")?.optDouble("total", 0.0) ?: 0.0).toString()))
+                            h.optInt("supplyPositions").toString(), h.optInt("supplyRunningCount").toString(),
+                            h.optInt("supplyBreakdownCount").toString(), h.optInt("supplyShutdownCount").toString(),
+                            h.optInt("trippingCount").toString(), h.optInt("trippingFeederCount").toString(),
+                            consumption.optDouble("apFeeder", 0.0).toString(),
+                            consumption.optDouble("ruralDomestic", 0.0).toString(),
+                            consumption.optDouble("urban", 0.0).toString(),
+                            consumption.optDouble("industrial", 0.0).toString(),
+                            consumption.optDouble("independent", 0.0).toString(),
+                            consumption.optDouble("total", 0.0).toString()))
                     }
                     feederRows.forEach { f ->
                         rows.add(listOf("Feeder", f.optString("houseName"), f.optString("feederName"),
                             f.optInt("breakdownCount").toString(), f.optInt("shutdownCount").toString(),
-                            f.optInt("dailyReportCount").toString(), f.optInt("supplyRunningCount").toString(),
-                            f.optInt("supplyBreakdownCount").toString(), f.optInt("supplyShutdownCount").toString(), "", "", ""))
+                            f.optInt("dailyReportCount").toString(), "", f.optInt("supplyRunningCount").toString(),
+                            f.optInt("supplyBreakdownCount").toString(), f.optInt("supplyShutdownCount").toString(),
+                            "", "", "", "", "", "", "", ""))
                     }
                     onExport(csvDocument(headers, rows))
                 }, modifier = Modifier.fillMaxWidth()) { Text("EXPORT REPORT CSV") }
