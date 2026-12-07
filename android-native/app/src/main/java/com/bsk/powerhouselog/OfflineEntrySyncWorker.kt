@@ -34,7 +34,8 @@ internal class OfflineEntrySyncWorker(
 
         for (item in rows) {
             val action = item.optString("action")
-            val payload = item.optJSONObject("payload") ?: run {
+            val payload = item.optJSONObject("payload")
+            if (payload == null) {
                 OfflineEntryQueue.markFailed(applicationContext, uid, item, "Saved entry data is unreadable.")
                 continue
             }
