@@ -1,6 +1,7 @@
 package com.bsk.powerhouselog
 
 import android.os.Bundle
+import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -26,6 +27,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -34,7 +37,7 @@ import java.net.URL
 private const val BASE_API = "https://bsk-powerhouse-log-bhiwani.netlify.app/.netlify/functions"
 private const val LOGIN_API = "$BASE_API/login"
 private const val ADMIN_API = "$BASE_API/admin"
-private const val RECORDS_API = "$BASE_API/records"
+internal const val RECORDS_API = "$BASE_API/records"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -103,6 +106,7 @@ private fun BSKApp() {
                                 loading = true; error = ""
                                 try {
                                     profile = authenticate(userId, pin)
+                                    OfflineEntrySyncWorker.schedule(this@MainActivity, profile!!.userId)
                                     dashboard = loadDashboard(profile!!)
                                 } catch (e: Exception) {
                                     FirebaseAuth.getInstance().signOut()
@@ -130,8 +134,11 @@ private fun BSKApp() {
                 onRefresh = {
                     scope.launch {
                         loading = true
-                        dashboard = try { loadDashboard(profile!!) }
-                        catch (e: Exception) { dashboard.copy(error = e.message ?: "Refresh failed") }
+                        dashboard = try {
+                            val currentProfile = profile!!
+                            OfflineEntrySyncWorker.schedule(this@MainActivity, currentProfile.userId)
+                            loadDashboard(currentProfile)
+                        } catch (e: Exception) { dashboard.copy(error = e.message ?: "Refresh failed") }
                         loading = false
                     }
                 },
@@ -139,10 +146,29 @@ private fun BSKApp() {
                     scope.launch {
                         loading = true
                         try {
+                            val currentProfile = profile ?: error("Please sign in again.")
+                            val isCreate = action in setOf("createBreakdown", "createShutdown", "createTripping",
+                                "createConsumption", "createSupplyPosition", "createDailyReport")
+                            if (currentProfile.role != "staff" && isCreate) error("Only Staff can submit entries.")
+                            if (isCreate && payload.optString("clientEntryId").isBlank()) {
+                                payload.put("clientEntryId", UUID.randomUUID().toString())
+                            }
                             val token = FirebaseAuth.getInstance().currentUser?.getIdToken(false)?.await()?.token
                                 ?: error("Please sign in again.")
-                            postJson(RECORDS_API, payload.put("action", action), token)
-                            dashboard = loadDashboard(profile!!)
+                            try {
+                                postJson(RECORDS_API, JSONObject(payload.toString()).put("action", action), token)
+                                dashboard = loadDashboard(currentProfile)
+                            } catch (e: IOException) {
+                                if (!isCreate) throw e
+                                OfflineEntryQueue.enqueue(this@MainActivity, currentProfile.userId, action, payload)
+                                OfflineEntrySyncWorker.schedule(this@MainActivity, currentProfile.userId)
+                                dashboard = dashboard.copy(error = "Internet unavailable. Entry saved securely on this phone and will sync when connection returns.")
+                            } catch (e: ApiException) {
+                                if (!isCreate || e.statusCode < 500) throw e
+                                OfflineEntryQueue.enqueue(this@MainActivity, currentProfile.userId, action, payload)
+                                OfflineEntrySyncWorker.schedule(this@MainActivity, currentProfile.userId)
+                                dashboard = dashboard.copy(error = "Server temporarily unavailable. Entry saved on this phone and will retry automatically.")
+                            }
                         } catch (e: Exception) {
                             dashboard = dashboard.copy(error = e.message ?: "Entry save failed")
                         } finally { loading = false }
@@ -1038,7 +1064,9 @@ private suspend fun loadDashboard(profile: BSKProfile): DashboardData {
 private fun jsonArray(array: JSONArray?): List<JSONObject> =
     (0 until (array?.length() ?: 0)).mapNotNull { array?.optJSONObject(it) }
 
-private suspend fun postJson(endpoint: String, payload: JSONObject, idToken: String? = null): JSONObject =
+internal class ApiException(val statusCode: Int, message: String) : IllegalStateException(message)
+
+internal suspend fun postJson(endpoint: String, payload: JSONObject, idToken: String? = null): JSONObject =
     withContext(Dispatchers.IO) {
         val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -1055,8 +1083,8 @@ private suspend fun postJson(endpoint: String, payload: JSONObject, idToken: Str
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
             val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
             val json = JSONObject(body.ifBlank { "{}" })
-            if (status !in 200..299) throw IllegalStateException(
-                json.optString("error", "Request failed (HTTP $status).")
+            if (status !in 200..299) throw ApiException(
+                status, json.optString("error", "Request failed (HTTP $status).")
             )
             json
         } finally { connection.disconnect() }
