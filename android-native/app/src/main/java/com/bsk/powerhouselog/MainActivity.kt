@@ -139,6 +139,7 @@ private fun BSKApp() {
                         loading = true
                         dashboard = try {
                             val currentProfile = profile!!
+                            val queueUid = FirebaseAuth.getInstance().currentUser?.uid ?: error("Please sign in again.")
                             OfflineEntrySyncWorker.schedule(this@MainActivity, queueUid)
                             loadDashboard(currentProfile)
                         } catch (e: Exception) { dashboard.copy(error = e.message ?: "Refresh failed") }
@@ -271,8 +272,8 @@ private fun NativeDashboard(
                 if (failedCount > 0) {
                     Text("Entries needing attention: $failedCount. Check the entry details and retry.", color = MaterialTheme.colorScheme.error)
                     TextButton(onClick = {
-                        OfflineEntryQueue.retryFailed(context, profile.userId)
-                        OfflineEntrySyncWorker.schedule(context, profile.userId)
+                        OfflineEntryQueue.retryFailed(context, queueUid)
+                        OfflineEntrySyncWorker.schedule(context, queueUid)
                     }) { Text("RETRY FAILED ENTRIES") }
                 }
             }
