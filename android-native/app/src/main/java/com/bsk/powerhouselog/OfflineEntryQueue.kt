@@ -80,17 +80,24 @@ internal object OfflineEntryQueue {
     @Synchronized
     fun retryFailed(context: Context, uid: String) {
         val existing = load(context, key(uid)).toMutableList()
+        val failedRows = load(context, failedKey(uid))
         val known = existing.mapNotNull { it.optJSONObject("payload")?.optString("clientEntryId") }.toMutableSet()
-        load(context, failedKey(uid)).forEach { failed ->
+        val stillFailed = mutableListOf<JSONObject>()
+        failedRows.forEach { failed ->
             val id = failed.optJSONObject("payload")?.optString("clientEntryId").orEmpty()
-            if (id.isNotBlank() && known.add(id) && existing.size < MAX_PENDING) {
+            if (id.isNotBlank() && known.contains(id)) {
+                // Already queued: keep no second copy in the failed list.
+            } else if (id.isNotBlank() && existing.size < MAX_PENDING) {
                 existing.add(JSONObject(failed.toString()).also { it.remove("error") })
+                known.add(id)
+            } else {
+                // Never discard failed entries just because the pending queue is full
+                // or the saved record does not have a valid id.
+                stillFailed.add(failed)
             }
         }
         store(context, key(uid), existing)
-        check(prefs(context).edit().remove(failedKey(uid)).commit()) {
-            "Could not update offline retry queue."
-        }
+        store(context, failedKey(uid), stillFailed)
     }
 
     private fun load(context: Context, name: String): List<JSONObject> {
