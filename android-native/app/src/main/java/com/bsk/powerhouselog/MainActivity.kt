@@ -29,6 +29,8 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.UUID
+import java.util.Calendar
+import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -287,6 +289,10 @@ private fun NativeDashboard(
         if (profile.role == "admin") {
             item { AdminManagementForms(data = data, loading = loading, onAction = onAdminAction) }
             item { AdminCorrectionForm(data = data, loading = loading, onSave = onSubmitEntry) }
+            item { AdminReportsPanel(houses = data.houses, onExport = { content ->
+                exportContent = content
+                exportLauncher.launch("BSK_Operational_Report.csv")
+            }) }
             item { Text("Administration Overview", fontWeight = FontWeight.Bold, fontSize = 18.sp) }
             item {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -403,6 +409,114 @@ private fun NativeDashboard(
         item {
             Text("Data is synchronized with the secure BSK backend. Resolve ongoing events here using the actual restoration time.",
                 fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+
+@Composable
+private fun AdminReportsPanel(
+    houses: List<JSONObject>,
+    onExport: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val now = remember { Calendar.getInstance() }
+    var month by remember { mutableStateOf(String.format(Locale.US, "%04d-%02d", now.get(Calendar.YEAR), now.get(Calendar.MONTH) + 1)) }
+    var houseId by remember { mutableStateOf("") }
+    var houseMenu by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    var report by remember { mutableStateOf<JSONObject?>(null) }
+
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Monthly & Feeder-wise Reports", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            OutlinedTextField(value = month, onValueChange = { month = it },
+                modifier = Modifier.fillMaxWidth(), label = { Text("Month (YYYY-MM)") }, singleLine = true)
+            Box {
+                OutlinedButton(onClick = { houseMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text(houses.firstOrNull { it.optString("id") == houseId }?.optString("name") ?: "All Power Houses")
+                }
+                DropdownMenu(expanded = houseMenu, onDismissRequest = { houseMenu = false }) {
+                    DropdownMenuItem(text = { Text("All Power Houses") }, onClick = { houseId = ""; houseMenu = false })
+                    houses.forEach { h ->
+                        DropdownMenuItem(text = { Text(h.optString("name")) }, onClick = {
+                            houseId = h.optString("id"); houseMenu = false
+                        })
+                    }
+                }
+            }
+            Button(onClick = {
+                scope.launch {
+                    busy = true
+                    error = ""
+                    report = null
+                    try {
+                        check(month.matches(Regex("\\d{4}-\\d{2}"))) { "Month YYYY-MM format mein bharein." }
+                        val parts = month.split("-")
+                        val calendar = Calendar.getInstance()
+                        calendar.isLenient = false
+                        calendar.set(parts[0].toInt(), parts[1].toInt() - 1, 1, 0, 0, 0)
+                        calendar.set(Calendar.MILLISECOND, 0)
+                        val startDate = String.format(Locale.US, "%04d-%02d-01", calendar.get(Calendar.YEAR), calendar.get(Calendar.MONTH) + 1)
+                        val endDate = String.format(Locale.US, "%04d-%02d-%02d", calendar.get(Calendar.YEAR), calendar.get(Calendar.MONTH) + 1, calendar.getActualMaximum(Calendar.DAY_OF_MONTH))
+                        val token = FirebaseAuth.getInstance().currentUser?.getIdToken(false)?.await()?.token
+                            ?: error("Please sign in again.")
+                        val request = JSONObject().put("action", "getOperationalReport")
+                            .put("startDate", startDate).put("endDate", endDate)
+                        if (houseId.isNotBlank()) request.put("houseId", houseId)
+                        report = postJson(RECORDS_API, request, token)
+                    } catch (e: Exception) {
+                        error = e.message ?: "Report load failed."
+                    } finally { busy = false }
+                }
+            }, enabled = !busy && month.matches(Regex("\\d{4}-\\d{2}")), modifier = Modifier.fillMaxWidth()) {
+                if (busy) CircularProgressIndicator(Modifier.size(18.dp)) else Text("LOAD MONTHLY REPORT")
+            }
+            if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+            report?.let { result ->
+                Text("Period: " + result.optString("startDate") + " to " + result.optString("endDate"), fontWeight = FontWeight.SemiBold)
+                val counts = result.optJSONObject("recordCounts")
+                Text(listOf("breakdowns", "shutdowns", "trippings", "consumption_readings", "supply_positions", "daily_reports")
+                    .joinToString(" • ") { it.replace("_", " ") + ": " + (counts?.optInt(it, 0) ?: 0) })
+                val houseRows = jsonArray(result.optJSONArray("houseSummaries"))
+                Text("Power House Summary", fontWeight = FontWeight.SemiBold)
+                houseRows.forEach { h ->
+                    InfoCard(h.optString("houseName"),
+                        "Breakdown " + h.optInt("breakdownCount") + " • Shutdown " + h.optInt("shutdownCount") + " • Trippings " + h.optInt("trippingCount"),
+                        "Feeder trips " + h.optInt("trippingFeederCount") + " • Consumption total " + (h.optJSONObject("consumption")?.optDouble("total", 0.0) ?: 0.0))
+                }
+                val feederRows = jsonArray(result.optJSONArray("feederSummaries"))
+                Text("Feeder-wise Summary (" + feederRows.size + ")", fontWeight = FontWeight.SemiBold)
+                feederRows.take(150).forEach { f ->
+                    InfoCard(f.optString("feederName"), f.optString("houseName"),
+                        "Breakdown " + f.optInt("breakdownCount") + " • Shutdown " + f.optInt("shutdownCount") +
+                        " • Daily Reports " + f.optInt("dailyReportCount") + " • Closed " + f.optInt("supplyRunningCount") +
+                        " • Breakdown " + f.optInt("supplyBreakdownCount") + " • Shutdown " + f.optInt("supplyShutdownCount"))
+                }
+                if (feederRows.size > 150) Text("Showing first 150 feeder rows. CSV export includes all returned rows.", fontSize = 12.sp)
+                Button(onClick = {
+                    val headers = listOf("Type", "Power House", "Feeder", "Breakdown Entries", "Shutdown Entries",
+                        "Daily Reports", "Closed Supply", "Breakdown Supply", "Shutdown Supply", "Tripping Count",
+                        "Tripping Feeder Count", "Consumption Total")
+                    val rows = mutableListOf<List<String>>()
+                    houseRows.forEach { h ->
+                        rows.add(listOf("Power House", h.optString("houseName"), "", h.optInt("breakdownCount").toString(),
+                            h.optInt("shutdownCount").toString(), h.optInt("dailyReportCount").toString(),
+                            h.optInt("supplyRunningCount").toString(), h.optInt("supplyBreakdownCount").toString(),
+                            h.optInt("supplyShutdownCount").toString(), h.optInt("trippingCount").toString(),
+                            h.optInt("trippingFeederCount").toString(),
+                            (h.optJSONObject("consumption")?.optDouble("total", 0.0) ?: 0.0).toString()))
+                    }
+                    feederRows.forEach { f ->
+                        rows.add(listOf("Feeder", f.optString("houseName"), f.optString("feederName"),
+                            f.optInt("breakdownCount").toString(), f.optInt("shutdownCount").toString(),
+                            f.optInt("dailyReportCount").toString(), f.optInt("supplyRunningCount").toString(),
+                            f.optInt("supplyBreakdownCount").toString(), f.optInt("supplyShutdownCount").toString(), "", "", ""))
+                    }
+                    onExport(csvDocument(headers, rows))
+                }, modifier = Modifier.fillMaxWidth()) { Text("EXPORT REPORT CSV") }
+            }
         }
     }
 }
