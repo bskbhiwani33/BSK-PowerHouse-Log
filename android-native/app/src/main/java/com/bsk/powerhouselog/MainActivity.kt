@@ -1185,8 +1185,11 @@ private fun OutageRow(record: JSONObject, type: String, onResolve: (String) -> U
     }
 }
 
-private suspend fun loadAllRecords(collection: String): List<JSONObject> {
-    require(collection in setOf("breakdowns", "shutdowns", "consumption_readings"))
+private suspend fun loadAllRecords(
+    collection: String,
+    includeArchived: Boolean = false
+): List<JSONObject> {
+    require(collection in setOf("breakdowns", "shutdowns", "consumption_readings", "supply_positions"))
     val user = FirebaseAuth.getInstance().currentUser ?: error("Please sign in again.")
     val token = user.getIdToken(false).await().token ?: error("Could not refresh secure session.")
     val output = linkedMapOf<String, JSONObject>()
@@ -1200,7 +1203,7 @@ private suspend fun loadAllRecords(collection: String): List<JSONObject> {
             val id = row.optString("id")
             // Archived entries remain in Admin correction/history, but are excluded
             // from operational CSV exports unless explicitly restored.
-            if (id.isNotBlank() && !row.optBoolean("isArchived")) output[id] = row
+            if (id.isNotBlank() && (includeArchived || !row.optBoolean("isArchived"))) output[id] = row
         }
         val next = response.optJSONObject("nextCursors")?.optString(collection).orEmpty()
         cursor = next.takeIf { it.isNotBlank() && it != "null" }
@@ -1276,7 +1279,14 @@ private suspend fun loadDashboard(profile: BSKProfile): DashboardData {
     val shutdowns = jsonArray(records.optJSONArray("shutdowns"))
     val trippings = jsonArray(records.optJSONArray("trippings"))
     val consumption = jsonArray(records.optJSONArray("consumption_readings"))
-    val supply = jsonArray(records.optJSONArray("supply_positions"))
+    // Admin correction needs the complete Supply Position history, not only
+    // the first 100 rows returned for the dashboard. Fetch all pages (including
+    // archived rows so Admin can restore/correct them); Staff keeps its scoped page.
+    val supply = if (profile.role == "admin") {
+        loadAllRecords("supply_positions", includeArchived = true)
+    } else {
+        jsonArray(records.optJSONArray("supply_positions"))
+    }
     if (profile.role == "staff") {
         return DashboardData(
             feeders = jsonArray(records.optJSONArray("feeders")),
