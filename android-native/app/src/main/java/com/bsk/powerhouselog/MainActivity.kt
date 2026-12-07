@@ -250,6 +250,18 @@ private fun NativeDashboard(
                 else Text("REFRESH DATA")
             }
             if (data.error.isNotBlank()) Text(data.error, color = MaterialTheme.colorScheme.error)
+            if (profile.role == "staff") {
+                val pendingCount = OfflineEntryQueue.pendingCount(context, profile.userId)
+                val failedCount = OfflineEntryQueue.failedItems(context, profile.userId).size
+                if (pendingCount > 0) Text("Offline entries waiting to sync: $pendingCount", color = MaterialTheme.colorScheme.tertiary)
+                if (failedCount > 0) {
+                    Text("Entries needing attention: $failedCount. Check the entry details and retry.", color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = {
+                        OfflineEntryQueue.retryFailed(context, profile.userId)
+                        OfflineEntrySyncWorker.schedule(context, profile.userId)
+                    }) { Text("RETRY FAILED ENTRIES") }
+                }
+            }
         }
         item {
             Text("Ongoing Feeder Status", fontWeight = FontWeight.Bold, fontSize = 18.sp)
