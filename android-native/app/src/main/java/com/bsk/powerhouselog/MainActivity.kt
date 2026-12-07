@@ -56,6 +56,15 @@ private data class BSKProfile(
     val houseName: String
 )
 
+private data class SupplyCorrectionFeeder(
+    val feederId: String,
+    val feederName: String,
+    val status: String,
+    val startTime: String = "",
+    val ptwTakenOnTime: String = "",
+    val reason: String = ""
+)
+
 private data class DashboardData(
     val houses: List<JSONObject> = emptyList(),
     val feeders: List<JSONObject> = emptyList(),
@@ -568,12 +577,14 @@ private fun AdminCorrectionForm(
     var duration by remember { mutableStateOf("") }
     var restorationTime by remember { mutableStateOf("") }
     var remarks by remember { mutableStateOf("") }
+    var supplyFeeders by remember { mutableStateOf<List<SupplyCorrectionFeeder>>(emptyList()) }
 
     val records = when (collection) {
         "breakdowns" -> data.breakdowns
         "shutdowns" -> data.shutdowns
         "trippings" -> data.trippings
         "consumption_readings" -> data.consumption
+        "supply_positions" -> data.supplyPositions
         else -> data.reports
     }
     val selected = records.firstOrNull { it.optString("id") == recordId }
@@ -595,11 +606,25 @@ private fun AdminCorrectionForm(
             duration = row.optString("duration")
             restorationTime = row.optString("restorationTime")
             remarks = row.optString("remarks")
+            val savedFeeders = row.optJSONArray("feeders") ?: JSONArray()
+            supplyFeeders = (0 until savedFeeders.length()).mapNotNull { index ->
+                savedFeeders.optJSONObject(index)?.let { feeder ->
+                    SupplyCorrectionFeeder(
+                        feederId = feeder.optString("feederId"),
+                        feederName = feeder.optString("feederName"),
+                        status = feeder.optString("status", "Running"),
+                        startTime = feeder.optString("startTime"),
+                        ptwTakenOnTime = feeder.optString("ptwTakenOnTime"),
+                        reason = feeder.optString("reason")
+                    )
+                }
+            }
         } ?: run {
             date = ""; startTime = ""; ptwTime = ""; reason = ""
             trippingCount = ""; feederCount = ""; ap = ""; rural = ""
             urban = ""; industrial = ""; independent = ""
             faultDetails = ""; duration = ""; restorationTime = ""; remarks = ""
+            supplyFeeders = emptyList()
         }
     }
 
@@ -615,6 +640,7 @@ private fun AdminCorrectionForm(
                         "shutdowns" -> "Shutdown Records"
                         "trippings" -> "Tripping Records"
                         "consumption_readings" -> "Consumption Records"
+                        "supply_positions" -> "Supply Position Records"
                         else -> "Daily Feeder Reports"
                     })
                 }
@@ -624,6 +650,7 @@ private fun AdminCorrectionForm(
                         "shutdowns" to "Shutdown Records",
                         "trippings" to "Tripping Records",
                         "consumption_readings" to "Consumption Records",
+                        "supply_positions" to "Supply Position Records",
                         "daily_reports" to "Daily Feeder Reports"
                     ).forEach { (key, label) ->
                         DropdownMenuItem(text = { Text(label) }, onClick = {
@@ -673,6 +700,46 @@ private fun AdminCorrectionForm(
                         OutlinedTextField(independent, { independent = it }, Modifier.fillMaxWidth(), label = { Text("Independent") })
                         Text("Total is recalculated automatically when saved.", fontSize = 12.sp)
                     }
+                    "supply_positions" -> {
+                        Text("Correct every feeder in this saved Supply Position. All existing feeders must remain included.",
+                            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        supplyFeeders.forEachIndexed { index, feeder ->
+                            Card(Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(feeder.feederName, fontWeight = FontWeight.SemiBold)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        listOf("Running", "Breakdown", "Shutdown").forEach { status ->
+                                            FilterChip(
+                                                selected = feeder.status == status,
+                                                onClick = {
+                                                    supplyFeeders = supplyFeeders.toMutableList().also {
+                                                        it[index] = feeder.copy(status = status)
+                                                    }
+                                                },
+                                                label = { Text(status) },
+                                                enabled = !loading
+                                            )
+                                        }
+                                    }
+                                    if (feeder.status == "Breakdown") {
+                                        OutlinedTextField(feeder.startTime, { value ->
+                                            supplyFeeders = supplyFeeders.toMutableList().also { it[index] = feeder.copy(startTime = value) }
+                                        }, Modifier.fillMaxWidth(), label = { Text("Breakdown Time (HH:MM)") }, singleLine = true)
+                                        OutlinedTextField(feeder.ptwTakenOnTime, { value ->
+                                            supplyFeeders = supplyFeeders.toMutableList().also { it[index] = feeder.copy(ptwTakenOnTime = value) }
+                                        }, Modifier.fillMaxWidth(), label = { Text("PTW Taken on Time (HH:MM)") }, singleLine = true)
+                                    } else if (feeder.status == "Shutdown") {
+                                        OutlinedTextField(feeder.ptwTakenOnTime, { value ->
+                                            supplyFeeders = supplyFeeders.toMutableList().also { it[index] = feeder.copy(ptwTakenOnTime = value) }
+                                        }, Modifier.fillMaxWidth(), label = { Text("PTW Taken on Time (HH:MM)") }, singleLine = true)
+                                        OutlinedTextField(feeder.reason, { value ->
+                                            supplyFeeders = supplyFeeders.toMutableList().also { it[index] = feeder.copy(reason = value) }
+                                        }, Modifier.fillMaxWidth(), label = { Text("Shutdown Reason") }, minLines = 2)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     else -> {
                         OutlinedTextField(breakerStatus, { breakerStatus = it.uppercase() }, Modifier.fillMaxWidth(), label = { Text("Breaker Status (ON/OFF/TRIPPED/UNDER MAINTENANCE)") })
                         OutlinedTextField(faultDetails, { faultDetails = it }, Modifier.fillMaxWidth(), label = { Text("Fault Details") }, minLines = 2)
@@ -687,6 +754,18 @@ private fun AdminCorrectionForm(
                         if (collection == "daily_reports") changes.put("reportDate", date.trim())
                         else changes.put("date", date.trim())
                         when (collection) {
+                            "supply_positions" -> {
+                                val correctedFeeders = JSONArray()
+                                supplyFeeders.forEach { feeder ->
+                                    correctedFeeders.put(JSONObject()
+                                        .put("feederId", feeder.feederId)
+                                        .put("status", feeder.status)
+                                        .put("startTime", feeder.startTime.trim())
+                                        .put("ptwTakenOnTime", feeder.ptwTakenOnTime.trim())
+                                        .put("reason", feeder.reason.trim()))
+                                }
+                                changes.put("feeders", correctedFeeders)
+                            }
                             "breakdowns", "shutdowns" -> changes.put("startTime", startTime.trim())
                                 .put("ptwTakenOnTime", ptwTime.trim()).put("reason", reason.trim())
                             "trippings" -> changes.put("trippingCount", trippingCount.toIntOrNull())
@@ -708,6 +787,16 @@ private fun AdminCorrectionForm(
                             "trippings" -> trippingCount.toIntOrNull() != null && feederCount.toIntOrNull() != null
                             "consumption_readings" -> listOf(ap, rural, urban, industrial, independent).all {
                                 it.toDoubleOrNull() != null && (it.toDoubleOrNull() ?: -1.0) >= 0
+                            }
+                            "supply_positions" -> supplyFeeders.isNotEmpty() && supplyFeeders.all { feeder ->
+                                feeder.feederId.isNotBlank() && when (feeder.status) {
+                                    "Running" -> true
+                                    "Breakdown" -> feeder.startTime.matches(Regex("([01]\\d|2[0-3]):[0-5]\\d")) &&
+                                        feeder.ptwTakenOnTime.matches(Regex("([01]\\d|2[0-3]):[0-5]\\d"))
+                                    "Shutdown" -> feeder.ptwTakenOnTime.matches(Regex("([01]\\d|2[0-3]):[0-5]\\d")) &&
+                                        feeder.reason.isNotBlank()
+                                    else -> false
+                                }
                             }
                             else -> breakerStatus in setOf("ON", "OFF", "TRIPPED", "UNDER MAINTENANCE") &&
                                 (restorationTime.isBlank() || restorationTime.matches(Regex("([01]\\d|2[0-3]):[0-5]\\d")))
