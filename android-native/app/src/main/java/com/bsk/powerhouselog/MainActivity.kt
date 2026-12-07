@@ -73,6 +73,7 @@ private data class DashboardData(
 
 @Composable
 private fun BSKApp() {
+    val context = LocalContext.current
     var userId by remember { mutableStateOf("") }
     var pin by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
@@ -109,7 +110,7 @@ private fun BSKApp() {
                                 loading = true; error = ""
                                 try {
                                     profile = authenticate(userId, pin)
-                                    OfflineEntrySyncWorker.schedule(this@MainActivity, FirebaseAuth.getInstance().currentUser?.uid ?: error("Please sign in again."))
+                                    OfflineEntrySyncWorker.schedule(context, FirebaseAuth.getInstance().currentUser?.uid ?: error("Please sign in again."))
                                     dashboard = loadDashboard(profile!!)
                                 } catch (e: Exception) {
                                     FirebaseAuth.getInstance().signOut()
@@ -140,7 +141,7 @@ private fun BSKApp() {
                         dashboard = try {
                             val currentProfile = profile!!
                             val queueUid = FirebaseAuth.getInstance().currentUser?.uid ?: error("Please sign in again.")
-                            OfflineEntrySyncWorker.schedule(this@MainActivity, queueUid)
+                            OfflineEntrySyncWorker.schedule(context, queueUid)
                             loadDashboard(currentProfile)
                         } catch (e: Exception) { dashboard.copy(error = e.message ?: "Refresh failed") }
                         loading = false
@@ -163,8 +164,8 @@ private fun BSKApp() {
                                     ?: error("Please sign in again.")
                             } catch (e: FirebaseNetworkException) {
                                 if (!isCreate) throw e
-                                OfflineEntryQueue.enqueue(this@MainActivity, queueUid, action, payload)
-                                OfflineEntrySyncWorker.schedule(this@MainActivity, queueUid)
+                                OfflineEntryQueue.enqueue(context, queueUid, action, payload)
+                                OfflineEntrySyncWorker.schedule(context, queueUid)
                                 dashboard = dashboard.copy(error = "Connection unavailable. Entry saved on this phone and will sync automatically.")
                                 loading = false
                                 return@launch
@@ -174,13 +175,13 @@ private fun BSKApp() {
                                 dashboard = loadDashboard(currentProfile)
                             } catch (e: IOException) {
                                 if (!isCreate) throw e
-                                OfflineEntryQueue.enqueue(this@MainActivity, queueUid, action, payload)
-                                OfflineEntrySyncWorker.schedule(this@MainActivity, queueUid)
+                                OfflineEntryQueue.enqueue(context, queueUid, action, payload)
+                                OfflineEntrySyncWorker.schedule(context, queueUid)
                                 dashboard = dashboard.copy(error = "Internet unavailable. Entry saved securely on this phone and will sync when connection returns.")
                             } catch (e: ApiException) {
                                 if (!isCreate || e.statusCode < 500) throw e
-                                OfflineEntryQueue.enqueue(this@MainActivity, queueUid, action, payload)
-                                OfflineEntrySyncWorker.schedule(this@MainActivity, queueUid)
+                                OfflineEntryQueue.enqueue(context, queueUid, action, payload)
+                                OfflineEntrySyncWorker.schedule(context, queueUid)
                                 dashboard = dashboard.copy(error = "Server temporarily unavailable. Entry saved on this phone and will retry automatically.")
                             }
                         } catch (e: Exception) {
